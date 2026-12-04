@@ -37,6 +37,13 @@ Problems
   ! PATH lists /opt/homebrew/bin more than once
 ```
 
+For scripts and CI, `--json` prints the same report as JSON:
+
+```sh
+devdoctor --json | jq '.problems'
+devdoctor --json | jq -r '.tools[] | select(.path == null) | .name'   # missing tools
+```
+
 ## What it checks
 
 - **System:** OS version and CPU architecture.
@@ -67,7 +74,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHA
 
 ## Roadmap
 
-- Machine-readable JSON output for scripts and CI
 - Flag x86_64-only tool binaries on Apple Silicon
 - Configurable tool list
 - Interactive terminal view

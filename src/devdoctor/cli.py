@@ -1,6 +1,7 @@
 """Inspect a developer machine and report common environment problems."""
 
 import argparse
+import json
 import os
 import platform
 import shutil
@@ -121,9 +122,10 @@ def main(argv: list[str] | None = None) -> int:
         description="Inspect your development environment. Read-only: nothing is changed.",
     )
     parser.add_argument("--version", action="version", version=version("isumitjha-devdoctor"))
-    parser.parse_args(argv)
+    parser.add_argument("--json", action="store_true", help="print the report as JSON")
+    args = parser.parse_args(argv)
     report = diagnose(os.environ.get("PATH", ""))
-    print(render(report))
+    print(json.dumps(report, indent=2) if args.json else render(report))
     return 1 if report["problems"] else 0
 
 

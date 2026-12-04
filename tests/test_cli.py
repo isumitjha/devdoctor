@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -114,3 +115,12 @@ def test_first_line_runs_commands_safely(tmp_path):
         == "v\ufffd"
     )
     assert first_line(str(tmp_path / "missing")) is None
+
+
+def test_json_output_is_the_full_report(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path), str(tmp_path / "missing")]))
+    assert main(["--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert set(report) == {"system", "tools", "problems"}
+    assert report["problems"] == [f"PATH entry does not exist: {tmp_path / 'missing'}"]
+    assert {tool["name"] for tool in report["tools"]} >= {"git", "python3", "uv"}

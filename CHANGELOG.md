@@ -4,6 +4,10 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `--json` prints the full report as JSON for scripts and CI.
+
 ## [0.1.0]
 
 ### Added
