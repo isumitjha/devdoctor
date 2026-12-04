@@ -8,6 +8,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 - `--json` prints the full report as JSON for scripts and CI.
 - On Apple Silicon, tools whose binary has no arm64 code are listed as problems. The Mach-O header is read directly; nothing extra is run.
+- `--tool NAME` adds a command to the tools that are checked; repeat it for more.
 
 ## [0.1.0]
 
