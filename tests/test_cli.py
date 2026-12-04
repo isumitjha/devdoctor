@@ -1,26 +1,40 @@
 import json
 import os
+import platform
+import struct
 import sys
 
 import pytest
 
 from devdoctor.cli import (
+    cpu_types,
     diagnose,
     find_all,
     first_line,
+    lacks_arm64,
     main,
     path_problems,
     render,
     under_rosetta,
 )
 
+X86_64, ARM64 = 0x01000007, 0x0100000C
 
-def make_tool(directory, name):
+
+def make_tool(directory, name, content=b"#!/bin/sh\n"):
     directory.mkdir(exist_ok=True)
     tool = directory / name
-    tool.write_text("#!/bin/sh\n")
+    tool.write_bytes(content)
     tool.chmod(0o755)
     return str(tool)
+
+
+def macho(*cpus):
+    """A thin Mach-O header for one CPU type, a universal one for several."""
+    if len(cpus) == 1:
+        return struct.pack("<III", 0xFEEDFACF, cpus[0], 0) + bytes(20)
+    slices = b"".join(struct.pack(">IIIII", cpu, 0, 0, 0, 14) for cpu in cpus)
+    return struct.pack(">II", 0xCAFEBABE, len(cpus)) + slices
 
 
 def fake_run(*command):
@@ -124,3 +138,69 @@ def test_json_output_is_the_full_report(tmp_path, monkeypatch, capsys):
     assert set(report) == {"system", "tools", "problems"}
     assert report["problems"] == [f"PATH entry does not exist: {tmp_path / 'missing'}"]
     assert {tool["name"] for tool in report["tools"]} >= {"git", "python3", "uv"}
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (macho(ARM64), [ARM64]),
+        (macho(X86_64), [X86_64]),
+        (macho(X86_64, ARM64), [X86_64, ARM64]),
+        (
+            struct.pack(">II", 0xCAFEBABF, 2)
+            + struct.pack(">IIQQII", X86_64, 3, 0, 0, 14, 0)
+            + struct.pack(">IIQQII", ARM64, 2, 0, 0, 14, 0),
+            [X86_64, ARM64],
+        ),
+        (struct.pack(">III", 0xFEEDFACE, 18, 0) + bytes(16), [18]),  # big-endian ppc
+        (b"#!/bin/sh\n", []),
+        (b"", []),
+        (b"\xcf\xfa\xed\xfe", []),  # Mach-O magic and nothing else
+        (b"\xca\xfe\xba\xbe\x00\x00\x00\x34" + bytes(32), []),  # Java class file
+        (struct.pack(">II", 0xCAFEBABE, 3) + bytes(20), []),  # truncated universal header
+    ],
+)
+def test_cpu_types(header, expected):
+    assert cpu_types(header) == expected
+
+
+def test_lacks_arm64_only_opens_regular_files(tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    assert lacks_arm64(str(tmp_path / "pipe")) is False  # opening it would block
+    assert lacks_arm64(str(tmp_path / "missing")) is False
+    assert lacks_arm64(make_tool(tmp_path, "intel", macho(X86_64))) is True
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "arm64_hardware", "flagged"),
+    [
+        ("Darwin", "arm64", None, True),
+        ("Darwin", "x86_64", "1", True),  # devdoctor itself under Rosetta: still Apple Silicon
+        ("Darwin", "x86_64", "0", False),  # an Intel Mac
+        ("Linux", "aarch64", None, False),
+    ],
+)
+def test_tools_without_arm64_code_are_flagged_on_apple_silicon(
+    tmp_path, monkeypatch, system, machine, arm64_hardware, flagged
+):
+    bin_dir = tmp_path / "bin"
+    intel = make_tool(bin_dir, "git", macho(X86_64))
+    make_tool(bin_dir, "node", macho(X86_64, ARM64))
+    make_tool(bin_dir, "uv", macho(ARM64))
+    make_tool(bin_dir, "npm")
+    make_tool(tmp_path / "later", "uv", macho(X86_64))  # shadowed, so never run
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    calls = []
+
+    def run(*command):
+        calls.append(command)
+        return arm64_hardware if command[0] == "/usr/sbin/sysctl" else None
+
+    path = os.pathsep.join([str(bin_dir), str(tmp_path / "later")])
+    problems = diagnose(path, run=run)["problems"]
+    assert [problem for problem in problems if "arm64 code" in problem] == (
+        [f"git has no arm64 code and runs under Rosetta: {intel}"] if flagged else []
+    )
+    # Headers are read directly: the only commands run are version probes and sysctl.
+    assert {command[-1] for command in calls} <= {"--version", "hw.optional.arm64"}
