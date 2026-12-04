@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from devdoctor.cli import (
+    TOOLS,
     cpu_types,
     diagnose,
     find_all,
@@ -204,3 +205,34 @@ def test_tools_without_arm64_code_are_flagged_on_apple_silicon(
     )
     # Headers are read directly: the only commands run are version probes and sysctl.
     assert {command[-1] for command in calls} <= {"--version", "hw.optional.arm64"}
+
+
+def recording_tool(directory, name, output):
+    """A stand-in command that saves its arguments next to itself and prints `output`."""
+    script = f"#!/bin/sh\necho \"$@\" > '{directory / name}.args'\necho '{output}'\n"
+    return make_tool(directory, name, script.encode())
+
+
+def test_extra_tools_are_checked_after_the_built_in_ones(tmp_path, monkeypatch, capsys):
+    bin_dir = tmp_path / "bin"
+    terraform = recording_tool(bin_dir, "terraform", "Terraform v1.9.0")
+    monkeypatch.setenv("PATH", str(bin_dir))
+    assert main(["--json", "--tool", "terraform", "--tool", "git", "--tool", "go"]) == 0
+    tools = json.loads(capsys.readouterr().out)["tools"]
+    assert [tool["name"] for tool in tools] == [*TOOLS, "terraform", "go"]
+    assert tools[-2:] == [
+        {"name": "terraform", "path": terraform, "version": "Terraform v1.9.0", "shadowed": []},
+        {"name": "go", "path": None, "version": None, "shadowed": []},
+    ]
+    assert (bin_dir / "terraform.args").read_text() == "--version\n"
+
+
+@pytest.mark.parametrize("name", ["./terraform", "bin/terraform", "/bin/sh", ""])
+def test_tool_names_that_are_paths_are_refused(tmp_path, monkeypatch, name):
+    recording_tool(tmp_path, "terraform", "Terraform v1.9.0")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(SystemExit) as exc:
+        main(["--tool", name])
+    assert exc.value.code == 2
+    assert not (tmp_path / "terraform.args").exists()

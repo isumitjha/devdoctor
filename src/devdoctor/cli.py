@@ -7,7 +7,7 @@ import platform
 import shutil
 import struct
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from importlib.metadata import version
 
 TOOLS = ("git", "python3", "node", "npm", "pnpm", "uv", "pixi", "docker")
@@ -53,6 +53,13 @@ def find_all(tool: str, path: str) -> list[str]:
             seen.add(real)
             found.append(hit)
     return found
+
+
+def tool_name(value: str) -> str:
+    # A name with a slash is a path, which shutil.which resolves against the current directory.
+    if not value or "/" in value:
+        raise argparse.ArgumentTypeError("must be a command name, not a path")
+    return value
 
 
 def path_problems(path: str) -> list[str]:
@@ -109,7 +116,7 @@ def lacks_arm64(path: str) -> bool:
     return bool(cpus) and CPU_TYPE_ARM64 not in cpus
 
 
-def diagnose(path: str, run: Runner = first_line) -> dict:
+def diagnose(path: str, run: Runner = first_line, names: Sequence[str] = TOOLS) -> dict:
     system, machine = platform.system(), platform.machine()
     problems = path_problems(path)
     rosetta = under_rosetta(system, machine, run)
@@ -117,7 +124,7 @@ def diagnose(path: str, run: Runner = first_line) -> dict:
         problems.append("devdoctor's Python is an x86_64 build running under Rosetta")
     apple_silicon = system == "Darwin" and (machine == "arm64" or rosetta)
     tools = []
-    for name in TOOLS:
+    for name in names:
         hits = find_all(name, path)
         if apple_silicon and hits and lacks_arm64(hits[0]):
             problems.append(f"{name} has no arm64 code and runs under Rosetta: {hits[0]}")
@@ -159,8 +166,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--version", action="version", version=version("isumitjha-devdoctor"))
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
+    parser.add_argument(
+        "--tool",
+        action="append",
+        default=[],
+        type=tool_name,
+        metavar="NAME",
+        help="also check this command; repeat for more",
+    )
     args = parser.parse_args(argv)
-    report = diagnose(os.environ.get("PATH", ""))
+    names = list(dict.fromkeys([*TOOLS, *args.tool]))
+    report = diagnose(os.environ.get("PATH", ""), names=names)
     print(json.dumps(report, indent=2) if args.json else render(report))
     return 1 if report["problems"] else 0
 
