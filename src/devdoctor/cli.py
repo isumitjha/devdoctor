@@ -5,11 +5,13 @@ import json
 import os
 import platform
 import shutil
+import struct
 import subprocess
 from collections.abc import Callable
 from importlib.metadata import version
 
 TOOLS = ("git", "python3", "node", "npm", "pnpm", "uv", "pixi", "docker")
+CPU_TYPE_ARM64 = 0x0100000C  # <mach/machine.h>; arm64e binaries use it too
 
 Runner = Callable[..., str | None]
 
@@ -77,14 +79,48 @@ def under_rosetta(system: str, machine: str, run: Runner) -> bool:
     )
 
 
+def cpu_types(header: bytes) -> list[int]:
+    """CPU types in a thin or universal Mach-O header; empty for scripts and anything else."""
+    if header[:4] in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf") and len(header) >= 8:
+        (count,) = struct.unpack_from(">I", header, 4)
+        size = 20 if header[3] == 0xBE else 32  # fat_arch or fat_arch_64
+        # Java class files share this magic; their "count" is a class file version >= 45.
+        if count >= 20 or len(header) < 8 + count * size:
+            return []
+        return [struct.unpack_from(">I", header, 8 + i * size)[0] for i in range(count)]
+    for order in "<>":
+        if len(header) >= 8 and struct.unpack_from(order + "I", header)[0] in (
+            0xFEEDFACE,
+            0xFEEDFACF,
+        ):
+            return [struct.unpack_from(order + "I", header, 4)[0]]
+    return []
+
+
+def lacks_arm64(path: str) -> bool:
+    """True when `path` is a Mach-O binary with no arm64 code, read from its header."""
+    if not os.path.isfile(path):
+        return False  # opening a FIFO would block
+    try:
+        with open(path, "rb") as binary:
+            cpus = cpu_types(binary.read(4096))
+    except OSError:
+        return False
+    return bool(cpus) and CPU_TYPE_ARM64 not in cpus
+
+
 def diagnose(path: str, run: Runner = first_line) -> dict:
     system, machine = platform.system(), platform.machine()
     problems = path_problems(path)
-    if under_rosetta(system, machine, run):
+    rosetta = under_rosetta(system, machine, run)
+    if rosetta:
         problems.append("devdoctor's Python is an x86_64 build running under Rosetta")
+    apple_silicon = system == "Darwin" and (machine == "arm64" or rosetta)
     tools = []
     for name in TOOLS:
         hits = find_all(name, path)
+        if apple_silicon and hits and lacks_arm64(hits[0]):
+            problems.append(f"{name} has no arm64 code and runs under Rosetta: {hits[0]}")
         tools.append(
             {
                 "name": name,

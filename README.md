@@ -50,6 +50,7 @@ devdoctor --json | jq -r '.tools[] | select(.path == null) | .name'   # missing 
 - **Tools:** `git`, `python3`, `node`, `npm`, `pnpm`, `uv`, `pixi` and `docker`: where each one resolves, its version, and any other copies further down `PATH` that it shadows.
 - **PATH:** duplicate entries, directories that do not exist, and empty or relative entries such as `.`, which make commands depend on whatever directory you are in. `devdoctor` never runs anything found through them.
 - **Rosetta:** whether the Python running devdoctor itself is an x86_64 build on Apple Silicon, which usually means an Intel-era install was migrated.
+- **Intel-only tools:** on Apple Silicon, tools whose binary has no arm64 code, so they only run under Rosetta. devdoctor reads the Mach-O header of the copy that wins on `PATH` instead of running anything; scripts such as `npm` are never flagged.
 
 To get a version, `devdoctor` runs `<tool> --version` with a 5-second timeout, only for tools found in absolute `PATH` directories, and with relative entries removed from the `PATH` those tools see. On macOS it also reads `hw.optional.arm64` with `/usr/sbin/sysctl`. It runs nothing else and sends nothing over the network.
 
@@ -74,7 +75,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHA
 
 ## Roadmap
 
-- Flag x86_64-only tool binaries on Apple Silicon
 - Configurable tool list
 - Interactive terminal view
 
